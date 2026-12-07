@@ -51,7 +51,7 @@ const model = process.env.OPENAI_MODEL || "deepseek-chat";
 const cpStore = new CheckpointStore(checkpointsDir);
 
 async function main() {
-  console.log("mini-cursor · Day 15（规划）");
+  console.log("mini-cursor · Day 16（长任务）");
   console.log(`工作区: ${workspace}`);
   console.log(`模型: ${model}`);
   console.log(
@@ -212,7 +212,7 @@ async function main() {
       console.log();
       const file = await trace.finish(result);
       console.log(
-        `  (steps=${result.steps}${result.hitStepLimit ? ", hit limit" : ""}${result.cancelled ? ", cancelled" : ""}, rules=${result.rulesLoaded ? "on" : "off"}, trims=${result.trimEvents}, cp=${result.checkpointId ?? "-"})`,
+        `  (steps=${result.steps}${result.hitStepLimit ? ", hit limit" : ""}${result.cancelled ? ", cancelled" : ""}${result.taskStatus ? `, task=${result.taskStatus}` : ""}, rules=${result.rulesLoaded ? "on" : "off"}, trims=${result.trimEvents}, cp=${result.checkpointId ?? "-"})`,
       );
       console.log(`  (trace: ${file})\n`);
     } catch (err) {

@@ -39,7 +39,6 @@ import {
   nextFailStreak,
   planSetting,
   reflectOnFailure,
-  renderPlanCard,
   toolResultFailed,
   upsertPlanMessage,
 } from "./plan.js";
@@ -57,6 +56,18 @@ import {
 import { executeTool, toolDefs } from "./tools/index.js";
 import type { AskUserFn } from "./tools/ask_user.js";
 import { toolError } from "./tools/workspace.js";
+import {
+  applyRound,
+  cancelTask,
+  continueNudge,
+  failTask,
+  outcomeFromToolResult,
+  renderTaskCard,
+  taskFromPlan,
+  taskProgressLine,
+  type TaskRun,
+  type ToolOutcome,
+} from "./task.js";
 import { summarizeText, type TraceRecorder } from "./trace.js";
 import type { Message } from "./types.js";
 
@@ -70,6 +81,7 @@ export type LoopResult = {
   trimEvents: number;
   checkpointId?: string;
   cancelled?: boolean;
+  taskStatus?: TaskRun["status"];
 };
 
 export type LoopOptions = {
@@ -84,6 +96,7 @@ export type LoopOptions = {
       | "memory"
       | "rag"
       | "plan"
+      | "task"
       | "reflect"
       | "checkpoint"
       | "paused"
@@ -177,13 +190,19 @@ export async function runAgentLoop(
   let ragCard = "";
   /** Day15：步骤卡；裁剪后重钉 */
   let planCard = "";
+  /** Day16：规划模式下的任务表 */
+  let task: TaskRun | null = null;
   const failStreaks = new Map<string, number>();
 
   if (checkpoint?.resumeId) {
     const loaded = await checkpoint.store.load(checkpoint.resumeId);
-    if (loaded.status === "done" || loaded.status === "cancelled") {
+    if (
+      loaded.status === "done" ||
+      loaded.status === "cancelled" ||
+      loaded.task?.status === "failed"
+    ) {
       return {
-        reply: `(该 checkpoint 状态为 ${loaded.status}，无需续跑)`,
+        reply: `(该 checkpoint 状态为 ${loaded.task?.status ?? loaded.status}，无需续跑)`,
         steps: loaded.steps,
         hitStepLimit: false,
         rulesLoaded,
@@ -199,7 +218,9 @@ export async function runAgentLoop(
     createdAt = loaded.createdAt;
     facts = loaded.facts ?? emptyFacts(loaded.userText);
     messages = loaded.messages.map((m) => ({ ...m }));
-    planCard = extractPlanCard(messages);
+    task = loaded.task ?? null;
+    planCard = task ? renderTaskCard(task) : extractPlanCard(messages);
+    if (planCard) messages = upsertPlanMessage(messages, planCard);
     if (messages[0]?.role === "system") {
       messages[0] = { role: "system", content: system };
     } else {
@@ -271,12 +292,18 @@ export async function runAgentLoop(
       });
       if (choice.mode === "plan") {
         const plan = await draftPlan(userText);
-        planCard = renderPlanCard(plan);
+        task = taskFromPlan(userText, plan.steps);
+        planCard = renderTaskCard(task);
         messages = upsertPlanMessage(messages, planCard);
         onStep?.({
           step: 0,
           kind: "plan",
           detail: `已写入 ${plan.steps.length} 步（${plan.reason}）`,
+        });
+        onStep?.({
+          step: 0,
+          kind: "task",
+          detail: taskProgressLine(task),
         });
       }
     }
@@ -308,12 +335,14 @@ export async function runAgentLoop(
       })),
     })),
     facts: useFacts ? facts : undefined,
+    task: task ?? undefined,
     createdAt,
     updatedAt: new Date().toISOString(),
     error,
   });
 
   const finishCancelled = async (): Promise<LoopResult> => {
+    if (task) task = cancelTask(task);
     onStep?.({
       step: steps,
       kind: "cancelled",
@@ -330,6 +359,7 @@ export async function runAgentLoop(
       trimEvents,
       checkpointId: publicId,
       cancelled: true,
+      taskStatus: task?.status,
     };
   };
 
@@ -406,6 +436,14 @@ export async function runAgentLoop(
       if (useRag && ragCard) {
         messages = upsertRagMessage(messages, ragCard);
       }
+      if (task) {
+        planCard = renderTaskCard(task);
+        onStep?.({
+          step: steps,
+          kind: "task",
+          detail: taskProgressLine(task),
+        });
+      }
       if (planCard) {
         messages = upsertPlanMessage(messages, planCard);
       }
@@ -424,6 +462,12 @@ export async function runAgentLoop(
       appendAssistant(messages, turn);
 
       if (!turn.tool_calls.length) {
+        if (task?.status === "running") {
+          const nudge = continueNudge(task);
+          messages.push({ role: "user", content: nudge });
+          onStep?.({ step: steps, kind: "task", detail: nudge });
+          continue;
+        }
         const reply = turn.content?.trim() || "(模型没有返回文本)";
         if (checkpoint && cpId) {
           await persist(checkpoint.store, snap("done"), onStep);
@@ -435,10 +479,12 @@ export async function runAgentLoop(
           rulesLoaded,
           trimEvents,
           checkpointId: publicId,
+          taskStatus: task?.status,
         };
       }
 
       const reflectNotes: string[] = [];
+      const outcomes: ToolOutcome[] = [];
       for (const call of turn.tool_calls) {
         if (control.isCancelled()) {
           return await finishCancelled();
@@ -480,6 +526,7 @@ export async function runAgentLoop(
               argsSummary: logArgs,
             });
             appendToolResult(messages, call.id, name, denied);
+            outcomes.push(outcomeFromToolResult(name, denied));
             continue;
           }
         }
@@ -499,6 +546,7 @@ export async function runAgentLoop(
           resultSummary: summarizeText(result, 500),
         });
         appendToolResult(messages, call.id, name, result);
+        outcomes.push(outcomeFromToolResult(name, result));
         const failed = toolResultFailed(result);
         const streak = nextFailStreak(failStreaks, name, failed);
         const decision = reflectOnFailure({
@@ -519,13 +567,44 @@ export async function runAgentLoop(
         });
       }
 
+      if (task) {
+        const effect = applyRound(task, outcomes);
+        task = effect.task;
+        planCard = renderTaskCard(task);
+        messages = upsertPlanMessage(messages, planCard);
+        onStep?.({ step: steps, kind: "task", detail: effect.note });
+        if (task.status === "failed") {
+          const reply = `任务失败：${effect.note}`;
+          if (checkpoint && cpId) {
+            await persist(checkpoint.store, snap("failed", effect.note), onStep);
+          }
+          return {
+            reply,
+            steps,
+            hitStepLimit: false,
+            rulesLoaded,
+            trimEvents,
+            checkpointId: publicId,
+            taskStatus: "failed",
+          };
+        }
+      }
+
       if (checkpoint && cpId) {
         await persist(checkpoint.store, snap("running"), onStep);
       }
     }
 
+    if (task && task.status === "running") {
+      task = failTask(task, `达到最大步数 ${MAX_STEPS}`);
+    }
     if (checkpoint && cpId) {
-      await persist(checkpoint.store, snap("done"), onStep);
+      const status = task?.status === "failed" ? "failed" : "done";
+      await persist(
+        checkpoint.store,
+        snap(status, task?.status === "failed" ? `达到最大步数 ${MAX_STEPS}` : undefined),
+        onStep,
+      );
     }
     return {
       reply: `已达到最大步数 ${MAX_STEPS}，停止循环。可缩小问题或提高 MAX_STEPS。`,
@@ -534,6 +613,7 @@ export async function runAgentLoop(
       rulesLoaded,
       trimEvents,
       checkpointId: publicId,
+      taskStatus: task?.status,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

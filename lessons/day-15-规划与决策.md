@@ -1,5 +1,6 @@
 # Day 15：规划与决策（E1）
 
+> **进度：15 / 25**  
 > 对应：E1.1–E1.4  
 > 代码：`src/plan.ts`、`src/demo_day15.ts`；`loop.ts` 在 `PLAN=auto|1` 时注入步骤卡
 

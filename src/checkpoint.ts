@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { TaskFacts } from "./facts.js";
+import type { TaskRun } from "./task.js";
 import type { Message } from "./types.js";
 
 export type CheckpointStatus = "running" | "done" | "failed" | "cancelled";
@@ -16,6 +17,8 @@ export type Checkpoint = {
   messages: Message[];
   /** Day12：旁路事实卡，与 messages 一起恢复 */
   facts?: TaskFacts;
+  /** Day16：长任务步骤表，与 messages 一起恢复 */
+  task?: TaskRun;
   createdAt: string;
   updatedAt: string;
   error?: string;

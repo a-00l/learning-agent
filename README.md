@@ -1,6 +1,6 @@
 # mini-cursor
 
-手写编码 Agent。当前：**Day 15（规划）**。
+手写编码 Agent。当前：**Day 16（长任务）**。
 
 ## 命令
 
@@ -9,9 +9,17 @@ npm start
 npm run rag:index             # 建向量索引
 npm run demo:day14            # 检索 + DeepSeek 回答
 npm run demo:day15            # 何时规划 / 失败反思（不调模型）
+npm run demo:day16            # 任务表状态推进（不调模型）
 npm run demo:day13
 npm run server
 ```
+
+## Day16 要点
+
+- 规划结果落成带状态的任务表，checkpoint 会一起保存
+- `[plan]` 由任务表渲染，只做 `[running]` 的一步
+- 工具跑通且命中 `hint` 才勾掉；越界和用户拒绝直接失败；其他错误最多试 2 次
+- 默认 `PLAN=0` 时没有任务表
 
 ## Day15 要点
 
