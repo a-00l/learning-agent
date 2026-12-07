@@ -51,7 +51,7 @@ const model = process.env.OPENAI_MODEL || "deepseek-chat";
 const cpStore = new CheckpointStore(checkpointsDir);
 
 async function main() {
-  console.log("mini-cursor · Day 14（RAG）");
+  console.log("mini-cursor · Day 15（规划）");
   console.log(`工作区: ${workspace}`);
   console.log(`模型: ${model}`);
   console.log(
@@ -59,6 +59,9 @@ async function main() {
   );
   console.log(
     `RAG: ${process.env.RAG || "0"}  索引: ${ragIndexFile}`,
+  );
+  console.log(
+    `PLAN: ${process.env.PLAN || "0"}（0=ReAct | 1=先规划 | auto=按任务判断）`,
   );
   console.log(
     `LONG_TERM_MEMORY: ${process.env.LONG_TERM_MEMORY || "0"}  TASK_FACTS: ${process.env.TASK_FACTS || "0"}`,

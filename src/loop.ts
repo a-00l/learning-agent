@@ -33,6 +33,17 @@ import {
   upsertRagMessage,
 } from "./rag.js";
 import {
+  chooseMode,
+  draftPlan,
+  extractPlanCard,
+  nextFailStreak,
+  planSetting,
+  reflectOnFailure,
+  renderPlanCard,
+  toolResultFailed,
+  upsertPlanMessage,
+} from "./plan.js";
+import {
   fewShotDemoMessages,
   profileLoadsProjectRules,
   resolvePromptProfile,
@@ -72,6 +83,8 @@ export type LoopOptions = {
       | "facts"
       | "memory"
       | "rag"
+      | "plan"
+      | "reflect"
       | "checkpoint"
       | "paused"
       | "inject"
@@ -162,6 +175,9 @@ export async function runAgentLoop(
   /** 本任务开场挑好的长期记忆卡；trim 后需再钉 */
   let longTermCard = "";
   let ragCard = "";
+  /** Day15：步骤卡；裁剪后重钉 */
+  let planCard = "";
+  const failStreaks = new Map<string, number>();
 
   if (checkpoint?.resumeId) {
     const loaded = await checkpoint.store.load(checkpoint.resumeId);
@@ -183,6 +199,7 @@ export async function runAgentLoop(
     createdAt = loaded.createdAt;
     facts = loaded.facts ?? emptyFacts(loaded.userText);
     messages = loaded.messages.map((m) => ({ ...m }));
+    planCard = extractPlanCard(messages);
     if (messages[0]?.role === "system") {
       messages[0] = { role: "system", content: system };
     } else {
@@ -241,6 +258,25 @@ export async function runAgentLoop(
           step: 0,
           kind: "rag",
           detail: `RAG 跳过: ${msg}（可先 npm run rag:index）`,
+        });
+      }
+    }
+    const setting = planSetting();
+    if (setting !== "off") {
+      const choice = chooseMode(userText, setting);
+      onStep?.({
+        step: 0,
+        kind: "plan",
+        detail: `模式 ${choice.mode}：${choice.reason}`,
+      });
+      if (choice.mode === "plan") {
+        const plan = await draftPlan(userText);
+        planCard = renderPlanCard(plan);
+        messages = upsertPlanMessage(messages, planCard);
+        onStep?.({
+          step: 0,
+          kind: "plan",
+          detail: `已写入 ${plan.steps.length} 步（${plan.reason}）`,
         });
       }
     }
@@ -370,6 +406,9 @@ export async function runAgentLoop(
       if (useRag && ragCard) {
         messages = upsertRagMessage(messages, ragCard);
       }
+      if (planCard) {
+        messages = upsertPlanMessage(messages, planCard);
+      }
 
       const contextChars = estimateMessagesChars(messages);
       const llmDetail = `第 ${steps} 轮调用模型…（上下文约 ${contextChars} chars）`;
@@ -399,6 +438,7 @@ export async function runAgentLoop(
         };
       }
 
+      const reflectNotes: string[] = [];
       for (const call of turn.tool_calls) {
         if (control.isCancelled()) {
           return await finishCancelled();
@@ -459,6 +499,24 @@ export async function runAgentLoop(
           resultSummary: summarizeText(result, 500),
         });
         appendToolResult(messages, call.id, name, result);
+        const failed = toolResultFailed(result);
+        const streak = nextFailStreak(failStreaks, name, failed);
+        const decision = reflectOnFailure({
+          tool: name,
+          result,
+          failStreak: streak,
+        });
+        if (decision?.action === "switch") {
+          reflectNotes.push(decision.note);
+        }
+      }
+      for (const note of reflectNotes) {
+        messages.push({ role: "user", content: note });
+        onStep?.({
+          step: steps,
+          kind: "reflect",
+          detail: note.slice(0, 160),
+        });
       }
 
       if (checkpoint && cpId) {

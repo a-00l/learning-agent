@@ -19,6 +19,7 @@
     "demo:day13": "tsx src/demo_day13.ts",
     "rag:index": "tsx src/rag_index.ts",
     "demo:day14": "tsx src/demo_day14.ts",
+    "demo:day15": "tsx src/demo_day15.ts",
     "server": "tsx src/server.ts"
   },
   "engines": {
